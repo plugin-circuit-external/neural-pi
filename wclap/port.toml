@@ -1,0 +1,53 @@
+title = "NeuralPi"
+description = "Guitar amplifiers and pedals as neural networks, with equaliser, cabinet, delay and reverb"
+authors = ["Keith Bloemer (GuitarML)"]
+license = "GPL-3.0-only"
+
+[upstream]
+repository = "https://github.com/GuitarML/NeuralPi"
+commit = "64e554d74f7e43bee62e04bfee2de61d9e33c56f"
+changes = "Built for WebAssembly, with the editor as a separate web module. The remote control of a Raspberry Pi over the network is left out, a session keeps its imported tones and impulse responses, damaged files are refused, and the equaliser's code is written anew."
+
+[[component]]
+name = "RTNeural"
+license = "BSD-3-Clause"
+url = "https://github.com/jatinchowdhury18/RTNeural"
+revision = "c8d04439"
+paths = ["modules/RTNeural/RTNeural"]
+notice = ["modules/RTNeural/LICENSE"]
+
+[[component]]
+name = "xsimd"
+license = "BSD-3-Clause"
+url = "https://github.com/xtensor-stack/xsimd"
+revision = "aaba949c"
+paths = ["modules/RTNeural/modules/xsimd/include"]
+notice = ["modules/RTNeural/modules/xsimd/LICENSE"]
+
+[[component]]
+name = "JSON for Modern C++"
+license = "MIT"
+url = "https://github.com/nlohmann/json"
+revision = "18a5f4c7"
+paths = ["modules/json/include"]
+notice = ["modules/json/LICENSE.MIT"]
+
+[[component]]
+name = "NeuralPi's tones"
+kind = "samples"
+license = "GPL-3.0-only"
+url = "https://github.com/GuitarML/NeuralPi"
+copyright = ["Keith Bloemer (GuitarML)"]
+note = "the three trained networks, published by the author as part of the plugin"
+paths = ["models"]
+notice = ["LICENSE.txt"]
+
+[[component]]
+name = "NeuralPi's background"
+kind = "artwork"
+license = "GPL-3.0-only"
+url = "https://github.com/GuitarML/NeuralPi"
+copyright = ["Keith Bloemer (GuitarML)"]
+note = "the photograph of a guitar, published by the author as part of the plugin"
+paths = ["resources"]
+notice = ["LICENSE.txt"]

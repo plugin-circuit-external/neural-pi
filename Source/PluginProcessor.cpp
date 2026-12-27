@@ -9,9 +9,21 @@
 */
 
 #include "PluginProcessor.h"
-#include "PluginEditor.h"
+#if ! NEURALPI_HEADLESS
+ #include "PluginEditor.h"
+#endif
 #include <iostream>
 #include <fstream>
+
+static constexpr int userFilesId = 0x3169504e; // "NPi1"
+static constexpr size_t maxFiles = 500; // the parameters that choose have a thousand steps
+
+/** The order of the original's files on Windows and macOS. */
+template <typename File>
+static bool isBefore(const File& a, const File& b)
+{
+    return a->name.compareIgnoreCase(b->name) < 0;
+}
 
 //==============================================================================
 NeuralPiAudioProcessor::NeuralPiAudioProcessor()
@@ -27,21 +39,7 @@ NeuralPiAudioProcessor::NeuralPiAudioProcessor()
 
 #endif
 {
-    setupDataDirectories();
     installTones();
-    resetDirectory(userAppDataDirectory_tones);
-    // Sort jsonFiles alphabetically
-    std::sort(jsonFiles.begin(), jsonFiles.end());
-    if (jsonFiles.size() > 0) {
-        loadConfig(jsonFiles[current_model_index]);
-    }
-
-    resetDirectoryIR(userAppDataDirectory_irs);
-    // Sort irFiles alphabetically
-    std::sort(irFiles.begin(), irFiles.end());
-    if (irFiles.size() > 0) {
-        loadIR(irFiles[current_ir_index]);
-    }
 
     // initialize parameters:
     addParameter(gainParam = new AudioParameterFloat(GAIN_ID, GAIN_NAME, NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.5f));
@@ -128,18 +126,31 @@ void NeuralPiAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlo
 {
     // Use this method as the place to do any pre-playback
     // initialisation that you need..
-    LSTM.reset();
-
     // set up DC blocker
     dcBlocker.coefficients = dsp::IIR::Coefficients<float>::makeHighPass(sampleRate, 35.0f);
     dsp::ProcessSpec spec{ sampleRate, static_cast<uint32> (samplesPerBlock), 2 };
     dcBlocker.prepare(spec);
 
     // Set up IR
+    current_spec = spec;
     cabSimIR.prepare(spec);
+    for (auto& ir : irs)
+        ir->convolution.prepare(spec);
 
     // fx chain
     fxChain.prepare(spec);    
+
+    useSelectedTone();
+    reset();
+}
+
+void NeuralPiAudioProcessor::reset()
+{
+    LSTM.reset();
+    eq4band.reset();
+    dcBlocker.reset();
+    cabSimIR.reset();
+    fxChain.reset();
 }
 
 void NeuralPiAudioProcessor::releaseResources()
@@ -198,12 +209,6 @@ void NeuralPiAudioProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffe
         auto delay = (static_cast<float> (delayParam->get()));
         auto reverb = (static_cast<float> (reverbParam->get()));
 
-        auto model = static_cast<float> (modelParam->get());
-        model_index = getModelIndex(model);
-
-        auto ir = static_cast<float> (irParam->get());
-        ir_index = getIrIndex(ir);
-
         // Applying gain adjustment for snapshot models
         if (LSTM.input_size == 1) {
             buffer.applyGain(gain * 2.0);
@@ -214,11 +219,8 @@ void NeuralPiAudioProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffe
         eq4band.process(buffer.getReadPointer(0), buffer.getWritePointer(0), midiMessages, numSamples, numInputChannels, sampleRate);
 
         // Apply LSTM model
-        if (model_loaded == 1 && lstm_state == true) {
-            if (current_model_index != model_index) {
-                loadConfig(jsonFiles[model_index]);
-                current_model_index = model_index;
-            }
+        if (lstm_state == true) {
+            useSelectedTone();
 
             // Process LSTM based on input_size (snapshot model or conditioned model)
             if (LSTM.input_size == 1) {
@@ -229,14 +231,8 @@ void NeuralPiAudioProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffe
         }
 
         // Process IR
-        if (ir_state == true && num_irs > 0) {
-            if (current_ir_index != ir_index) {
-                loadIR(irFiles[ir_index]);
-                current_ir_index = ir_index;
-            }
-            auto block = dsp::AudioBlock<float>(buffer).getSingleChannelBlock(0);
-            auto context = juce::dsp::ProcessContextReplacing<float>(block);
-            cabSimIR.process(context);
+        if (ir_state == true && ! irs.empty()) {
+            cabSimIR.process(block, *irs[(size_t) getSelectedIr()]);
 
             // IR generally makes output quieter, add volume here to make ir on/off volume more even
             buffer.applyGain(2.0);
@@ -254,6 +250,15 @@ void NeuralPiAudioProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffe
     // process DC blocker
     auto monoBlock = dsp::AudioBlock<float>(buffer).getSingleChannelBlock(0);
     dcBlocker.process(dsp::ProcessContextReplacing<float>(monoBlock));
+
+    // An input that is no number, or infinite, would stay in the network and the filters
+    float sum = 0.0f;
+    for (int i = 0; i < numSamples; ++i)
+        sum += std::abs(buffer.getSample(0, i));
+    if (! std::isfinite(sum)) {
+        buffer.clear();
+        reset();
+    }
     
     for (int ch = 1; ch < buffer.getNumChannels(); ++ch)
         buffer.copyFrom(ch, 0, buffer, 0, 0, buffer.getNumSamples());
@@ -262,12 +267,20 @@ void NeuralPiAudioProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffe
 //==============================================================================
 bool NeuralPiAudioProcessor::hasEditor() const
 {
+   #if NEURALPI_HEADLESS
+    return false;
+   #else
     return true; // (change this to false if you choose to not supply an editor)
+   #endif
 }
 
 AudioProcessorEditor* NeuralPiAudioProcessor::createEditor()
 {
+   #if NEURALPI_HEADLESS
+    return nullptr;
+   #else
     return new NeuralPiAudioProcessorEditor (*this);
+   #endif
 }
 
 //==============================================================================
@@ -285,232 +298,312 @@ void NeuralPiAudioProcessor::getStateInformation(MemoryBlock& destData)
     stream.writeFloat(*irParam);
     stream.writeFloat(*delayParam);
     stream.writeFloat(*reverbParam);
+
+    // The user's files, which the original only has on its own disk. It ignores what follows its ten values
+    stream.writeInt(userFilesId);
+    int numFiles = (int) irs.size();
+    for (auto& tone : tones)
+        numFiles += tone->isShipped ? 0 : 1;
+    stream.writeInt(numFiles);
+    for (auto& tone : tones)
+        if (! tone->isShipped)
+            writeTone(stream, *tone);
+    for (auto& ir : irs)
+        writeIr(stream, *ir);
 }
 
 void NeuralPiAudioProcessor::setStateInformation(const void* data, int sizeInBytes)
 {
+    AudioProcessorParameter* const params[] = { gainParam, masterParam, bassParam, midParam, trebleParam, presenceParam, modelParam, irParam, delayParam, reverbParam };
+    if (sizeInBytes < (int) (std::size(params) * sizeof(float)))
+        return;
+
     MemoryInputStream stream(data, static_cast<size_t> (sizeInBytes), false);
+    float values[std::size(params)];
+    for (auto& value : values)
+        value = stream.readFloat();
 
-    gainParam->setValueNotifyingHost(stream.readFloat());
-    masterParam->setValueNotifyingHost(stream.readFloat());
-    bassParam->setValueNotifyingHost(stream.readFloat());
-    midParam->setValueNotifyingHost(stream.readFloat());
-    trebleParam->setValueNotifyingHost(stream.readFloat());
-    presenceParam->setValueNotifyingHost(stream.readFloat());
-    modelParam->setValueNotifyingHost(stream.readFloat());
-    irParam->setValueNotifyingHost(stream.readFloat());
-    delayParam->setValueNotifyingHost(stream.readFloat());
-    reverbParam->setValueNotifyingHost(stream.readFloat());
-}
-
-int NeuralPiAudioProcessor::getModelIndex(float model_param)
-{
-    int a = static_cast<int>(round(model_param * (num_models - 1.0)));
-    if (a > num_models - 1) {
-        a = num_models - 1;
-    }
-    else if (a < 0) {
-        a = 0;
-    }
-    return a;
-}
-
-int NeuralPiAudioProcessor::getIrIndex(float ir_param)
-{
-    int a = static_cast<int>(round(ir_param * (num_irs - 1.0)));
-    if (a > num_irs - 1) {
-        a = num_irs - 1;
-    }
-    else if (a < 0) {
-        a = 0;
-    }
-    return a;
-}
-
-void NeuralPiAudioProcessor::loadConfig(File configFile)
-{
-    this->suspendProcessing(true);
-    String path = configFile.getFullPathName();
-    char_filename = path.toUTF8();
-
-    try {
-        // Check input size for conditioned models
-        // read JSON file
-        std::ifstream i2(char_filename);
-        nlohmann::json weights_json;
-        i2 >> weights_json;
-
-        int input_size_json = weights_json["/model_data/input_size"_json_pointer];
-        LSTM.input_size = input_size_json;
-        if (input_size_json == 1) {
-            is_conditioned = false;
-            LSTM.load_json(char_filename);
-        }
-        else {
-            is_conditioned = true;
-            LSTM.load_json2(char_filename);
-        }
-        model_loaded = 1;
-    }
-    catch (const std::exception& e) {
-        DBG("Unable to load json file: " + configFile.getFullPathName());
-        std::cout << e.what();
-    }
-
-    this->suspendProcessing(false);
-}
-
-void NeuralPiAudioProcessor::loadIR(File irFile)
-{
-    this->suspendProcessing(true);
-
-    try {
-        cabSimIR.load(irFile);
-        ir_loaded = 1;
-    }
-    catch (const std::exception& e) {
-        DBG("Unable to load IR file: " + irFile.getFullPathName());
-        std::cout << e.what();
-    }
-    this->suspendProcessing(false);
-}
-
-void NeuralPiAudioProcessor::resetDirectory(const File& file)
-{
-    jsonFiles.clear();
-    if (file.isDirectory())
-    {
-        juce::Array<juce::File> results;
-        file.findChildFiles(results, juce::File::findFiles, false, "*.json");
-        for (int i = results.size(); --i >= 0;)
-            jsonFiles.push_back(File(results.getReference(i).getFullPathName()));
-    }
-}
-
-void NeuralPiAudioProcessor::resetDirectoryIR(const File& file)
-{
-    irFiles.clear();
-    if (file.isDirectory())
-    {
-        juce::Array<juce::File> results;
-        file.findChildFiles(results, juce::File::findFiles, false, "*.wav");
-        for (int i = results.size(); --i >= 0;)
-            irFiles.push_back(File(results.getReference(i).getFullPathName()));
-    }
-}
-
-void NeuralPiAudioProcessor::addDirectory(const File& file)
-{
-    if (file.isDirectory())
-    {
-        juce::Array<juce::File> results;
-        file.findChildFiles(results, juce::File::findFiles, false, "*.json");
-        for (int i = results.size(); --i >= 0;)
-        {
-            jsonFiles.push_back(File(results.getReference(i).getFullPathName()));
-            num_models = num_models + 1.0;
+    // A state of the original has no files: those that are there stay
+    std::vector<TonePtr> newTones;
+    std::vector<IrPtr> newIrs;
+    const bool hasFiles = stream.getNumBytesRemaining() >= 8 && stream.readInt() == userFilesId;
+    if (hasFiles) {
+        for (int i = stream.readInt(); --i >= 0;) {
+            TonePtr tone;
+            IrPtr ir;
+            if (! readFile(stream, tone, ir))
+                break; // damaged from here
+            if (tone != nullptr && newTones.size() < maxFiles)
+                newTones.push_back(std::move(tone));
+            if (ir != nullptr && newIrs.size() < maxFiles) {
+                if (current_spec.sampleRate > 0)
+                    ir->convolution.prepare(current_spec);
+                newIrs.push_back(std::move(ir));
+            }
         }
     }
-}
 
-void NeuralPiAudioProcessor::addDirectoryIR(const File& file)
-{
-    if (file.isDirectory())
     {
-        juce::Array<juce::File> results;
-        file.findChildFiles(results, juce::File::findFiles, false, "*.wav");
-        for (int i = results.size(); --i >= 0;)
-        {
-            irFiles.push_back(File(results.getReference(i).getFullPathName()));
-            num_irs = num_irs + 1.0;
+        const ScopedLock lock(getCallbackLock());
+        if (hasFiles) {
+            for (auto& tone : tones)
+                if (tone->isShipped)
+                    newTones.push_back(std::move(tone));
+            std::sort(newTones.begin(), newTones.end(), isBefore<TonePtr>);
+            std::sort(newIrs.begin(), newIrs.end(), isBefore<IrPtr>);
+            tones.swap(newTones);
+            irs.swap(newIrs);
+            cabSimIR.reset();
         }
+        for (size_t i = 0; i < std::size(params); ++i)
+            params[i]->setValueNotifyingHost(std::isfinite(values[i]) ? values[i] : params[i]->getDefaultValue());
+        useSelectedTone();
     }
 }
 
-void NeuralPiAudioProcessor::setupDataDirectories()
+//==============================================================================
+int NeuralPiAudioProcessor::getIndex(float param, int numFiles)
 {
-    // User app data directory
-    File userAppDataTempFile = userAppDataDirectory.getChildFile("tmp.pdl");
+    return jlimit(0, jmax(0, numFiles - 1), (int) std::round(param * (numFiles - 1.0)));
+}
 
-    File userAppDataTempFile_tones = userAppDataDirectory_tones.getChildFile("tmp.pdl");
+void NeuralPiAudioProcessor::select(AudioParameterFloat* param, int index, int numFiles)
+{
+    param->setValueNotifyingHost(numFiles > 1 ? (float) index / (float) (numFiles - 1) : 0.0f);
+}
 
-    File userAppDataTempFile_irs = userAppDataDirectory_irs.getChildFile("tmp.pdl");
-
-    // Create (and delete) temp file if necessary, so that user doesn't have
-    // to manually create directories
-    if (!userAppDataDirectory.exists()) {
-        userAppDataTempFile.create();
+void NeuralPiAudioProcessor::useSelectedTone()
+{
+    const auto* tone = tones[(size_t) getSelectedModel()].get();
+    if (current_tone != tone) {
+        LSTM.load(tone->weights);
+        current_tone = tone;
     }
-    if (userAppDataTempFile.existsAsFile()) {
-        userAppDataTempFile.deleteFile();
+}
+
+void NeuralPiAudioProcessor::selectModel(int index) { select(modelParam, index, (int) tones.size()); }
+void NeuralPiAudioProcessor::selectIr(int index) { select(irParam, index, (int) irs.size()); }
+
+/** The index of the file with this name and contents, or -1 with a name that no other has. */
+template <typename List, typename IsSame>
+static int findOrRename(const List& list, String& name, IsSame&& isSame)
+{
+    name = name.trim().substring(0, 200).trim();
+    if (name.isEmpty())
+        name = "Untitled";
+
+    const auto wanted = name;
+    for (int number = 2;; ++number) {
+        const auto same = std::find_if(list.begin(), list.end(), [&](const auto& file) { return file->name.equalsIgnoreCase(name); });
+        if (same == list.end())
+            return -1;
+        if (isSame(**same))
+            return (int) (same - list.begin());
+        name = wanted + " " + String(number);
+    }
+}
+
+void NeuralPiAudioProcessor::addTone(TonePtr tone)
+{
+    auto index = findOrRename(tones, tone->name, [&](const Tone& other) { return other.weights == tone->weights; });
+    const ScopedLock lock(getCallbackLock());
+    if (index < 0) {
+        const auto position = std::upper_bound(tones.begin(), tones.end(), tone, isBefore<TonePtr>);
+        index = (int) (position - tones.begin());
+        tones.insert(position, std::move(tone));
+    }
+    selectModel(index);
+    useSelectedTone();
+}
+
+static bool isSameSound(const CabSim::Ir& a, const CabSim::Ir& b)
+{
+    if (a.sampleRate != b.sampleRate || a.samples.getNumChannels() != b.samples.getNumChannels() || a.samples.getNumSamples() != b.samples.getNumSamples())
+        return false;
+    for (int channel = 0; channel < a.samples.getNumChannels(); ++channel)
+        if (! std::equal(a.samples.getReadPointer(channel), a.samples.getReadPointer(channel) + a.samples.getNumSamples(), b.samples.getReadPointer(channel)))
+            return false;
+    return true;
+}
+
+void NeuralPiAudioProcessor::addIr(IrPtr ir)
+{
+    auto index = findOrRename(irs, ir->name, [&](const CabSim::Ir& other) { return isSameSound(*ir, other); });
+    if (current_spec.sampleRate > 0)
+        ir->convolution.prepare(current_spec);
+
+    const ScopedLock lock(getCallbackLock());
+    if (index < 0) {
+        const auto position = std::upper_bound(irs.begin(), irs.end(), ir, isBefore<IrPtr>);
+        index = (int) (position - irs.begin());
+        irs.insert(position, std::move(ir));
+    }
+    selectIr(index);
+}
+
+bool NeuralPiAudioProcessor::importTone(const File& file)
+{
+    MemoryBlock json;
+    auto tone = std::make_unique<Tone>();
+    const auto* text = file.loadFileAsData(json) ? static_cast<const char*> (json.getData()) : nullptr;
+    if (text == nullptr || tones.size() >= maxFiles || ! tone->weights.readJson(text, text + json.getSize()))
+        return false;
+
+    tone->name = file.getFileNameWithoutExtension();
+    MemoryOutputStream stream;
+    writeTone(stream, *tone);
+    addTone(std::move(tone));
+    if (onImport)
+        onImport(stream.getMemoryBlock());
+    return true;
+}
+
+bool NeuralPiAudioProcessor::importIr(const File& file)
+{
+    AudioFormatManager manager;
+    manager.registerBasicFormats();
+    std::unique_ptr<AudioFormatReader> reader(manager.createReaderFor(file));
+    if (reader == nullptr || irs.size() >= maxFiles || reader->lengthInSamples < 1 || reader->numChannels < 1)
+        return false;
+
+    // As much as the convolution uses
+    AudioBuffer<float> samples(jmin(2, (int) reader->numChannels), (int) jmin((int64) CabSim::maxLength, reader->lengthInSamples));
+    samples.clear();
+    if (! reader->read(samples.getArrayOfWritePointers(), samples.getNumChannels(), 0, samples.getNumSamples()))
+        return false;
+
+    MemoryOutputStream stream;
+    writeIr(stream, CabSim::Ir(file.getFileNameWithoutExtension(), reader->sampleRate, samples));
+    if (! readImport(stream.getData(), stream.getDataSize()))
+        return false;
+    if (onImport)
+        onImport(stream.getMemoryBlock());
+    return true;
+}
+
+bool NeuralPiAudioProcessor::readImport(const void* data, size_t size)
+{
+    MemoryInputStream stream(data, size, false);
+    TonePtr tone;
+    IrPtr ir;
+    if (! readFile(stream, tone, ir) || tones.size() >= maxFiles || irs.size() >= maxFiles)
+        return false;
+    if (tone != nullptr)
+        addTone(std::move(tone));
+    else
+        addIr(std::move(ir));
+    return true;
+}
+
+void NeuralPiAudioProcessor::removeModel(int index)
+{
+    if (! canRemoveModel(index))
+        return;
+
+    TonePtr removed;
+    {
+        const ScopedLock lock(getCallbackLock());
+        removed = std::move(tones[(size_t) index]);
+        tones.erase(tones.begin() + index);
+        selectModel(jmin(index, (int) tones.size() - 1));
+        useSelectedTone();
+    }
+    if (onRemove)
+        onRemove(false, removed->name);
+}
+
+void NeuralPiAudioProcessor::removeIr(int index)
+{
+    if (! isPositiveAndBelow(index, (int) irs.size()))
+        return;
+
+    IrPtr removed;
+    {
+        const ScopedLock lock(getCallbackLock());
+        removed = std::move(irs[(size_t) index]);
+        irs.erase(irs.begin() + index);
+        selectIr(jmin(index, (int) irs.size() - 1));
+        cabSimIR.reset();
+    }
+    if (onRemove)
+        onRemove(true, removed->name);
+}
+
+//==============================================================================
+// A file in a state: its kind and name, then for a tone the number of inputs and the weights, for an impulse response the sample
+// rate, the channels, the length and the samples.
+void NeuralPiAudioProcessor::writeTone(OutputStream& stream, Tone& tone)
+{
+    stream.writeByte(0);
+    stream.writeString(tone.name);
+    stream.writeInt(tone.weights.input_size);
+    tone.weights.forEach([&](float value) { stream.writeFloat(value); });
+}
+
+void NeuralPiAudioProcessor::writeIr(OutputStream& stream, const CabSim::Ir& ir)
+{
+    stream.writeByte(1);
+    stream.writeString(ir.name);
+    stream.writeDouble(ir.sampleRate);
+    stream.writeInt(ir.samples.getNumChannels());
+    stream.writeInt(ir.samples.getNumSamples());
+    for (int channel = 0; channel < ir.samples.getNumChannels(); ++channel)
+        for (int i = 0; i < ir.samples.getNumSamples(); ++i)
+            stream.writeFloat(ir.samples.getSample(channel, i));
+}
+
+bool NeuralPiAudioProcessor::readFile(InputStream& stream, TonePtr& tone, IrPtr& ir)
+{
+    if (stream.isExhausted())
+        return false;
+
+    const auto kind = stream.readByte();
+    const auto name = stream.readString();
+    bool isGood = true;
+    const auto readValue = [&](float& value) {
+        value = stream.getNumBytesRemaining() >= 4 ? stream.readFloat() : std::numeric_limits<float>::quiet_NaN();
+        isGood = isGood && std::isfinite(value);
+    };
+
+    if (kind == 0) {
+        const auto inputs = stream.readInt();
+        if (inputs != 1 && inputs != 2)
+            return false;
+        tone = std::make_unique<Tone>();
+        tone->name = name;
+        tone->weights = RT_LSTM::Weights(inputs);
+        tone->weights.forEach(readValue);
+        return isGood;
     }
 
-    if (!userAppDataDirectory_tones.exists()) {
-        userAppDataTempFile_tones.create();
-    }
-    if (userAppDataTempFile_tones.existsAsFile()) {
-        userAppDataTempFile_tones.deleteFile();
-    }
+    const auto sampleRate = stream.readDouble();
+    const auto numChannels = stream.readInt(), numSamples = stream.readInt();
+    if (kind != 1 || ! (sampleRate >= 1000.0 && sampleRate <= 768000.0) || numChannels < 1 || numChannels > 2 || numSamples < 1 || numSamples > CabSim::maxLength)
+        return false;
 
-    if (!userAppDataDirectory_irs.exists()) {
-        userAppDataTempFile_irs.create();
-    }
-    if (userAppDataTempFile_irs.existsAsFile()) {
-        userAppDataTempFile_irs.deleteFile();
-    }
-
-
-    // Add the tones directory and update tone list
-    addDirectory(userAppDataDirectory_tones);
-    addDirectoryIR(userAppDataDirectory_irs);
+    AudioBuffer<float> samples(numChannels, numSamples);
+    for (int channel = 0; channel < numChannels; ++channel)
+        for (int i = 0; i < numSamples; ++i)
+            readValue(samples.getWritePointer(channel)[i]);
+    if (! isGood)
+        return false;
+    ir = std::make_unique<CabSim::Ir>(name, sampleRate, samples);
+    return true;
 }
 
 void NeuralPiAudioProcessor::installTones()
-//====================================================================
-// Description: Checks that the default tones
-//  are installed to the NeuralPi directory, and if not, 
-//  copy them from the binary data in the plugin to that directory.
-//
-//====================================================================
 {
-    // Default tones
-    File ts9_tone = userAppDataDirectory_tones.getFullPathName() + "/TS9.json";
-    File bjdirty_tone = userAppDataDirectory_tones.getFullPathName() + "/BluesJR.json";
-    File ht40od_tone = userAppDataDirectory_tones.getFullPathName() + "/HT40_Overdrive.json";
-
-    if (ts9_tone.existsAsFile() == false) {
-        std::string string_command = ts9_tone.getFullPathName().toStdString();
-        const char* char_ts9_tone = &string_command[0];
-
-        std::ofstream myfile;
-        myfile.open(char_ts9_tone);
-        myfile << BinaryData::TS9_json;
-
-        myfile.close();
-    }
-
-    if (bjdirty_tone.existsAsFile() == false) {
-        std::string string_command = bjdirty_tone.getFullPathName().toStdString();
-        const char* char_bjdirty = &string_command[0];
-
-        std::ofstream myfile;
-        myfile.open(char_bjdirty);
-        myfile << BinaryData::BluesJr_json;
-
-        myfile.close();
-    }
-
-    if (ht40od_tone.existsAsFile() == false) {
-        std::string string_command = ht40od_tone.getFullPathName().toStdString();
-        const char* char_ht40od = &string_command[0];
-
-        std::ofstream myfile;
-        myfile.open(char_ht40od);
-        myfile << BinaryData::HT40_Overdrive_json;
-
-        myfile.close();
-    }
-    
+    // Default tones, sorted
+    const auto add = [this](const char* name, const char* json, int size) {
+        auto tone = std::make_unique<Tone>();
+        tone->name = name;
+        tone->isShipped = true;
+        if (tone->weights.readJson(json, json + size))
+            tones.push_back(std::move(tone));
+    };
+    add("BluesJR", BinaryData::BluesJr_json, BinaryData::BluesJr_jsonSize);
+    add("HT40_Overdrive", BinaryData::HT40_Overdrive_json, BinaryData::HT40_Overdrive_jsonSize);
+    add("TS9", BinaryData::TS9_json, BinaryData::TS9_jsonSize);
 }
 
 void NeuralPiAudioProcessor::set_ampEQ(float bass_slider, float mid_slider, float treble_slider, float presence_slider)

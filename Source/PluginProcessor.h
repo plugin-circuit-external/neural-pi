@@ -10,7 +10,6 @@
 
 #include <nlohmann/json.hpp>
 #include "RTNeuralLSTM.h"
-#include "AmpOSCReceiver.h"
 #include "Eq4Band.h"
 #include "CabSim.h"
 #include "Delay.h"
@@ -83,12 +82,38 @@ public:
     void getStateInformation (MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
 
-    int getModelIndex(float model_param);
-    int getIrIndex(float ir_param);
-    void loadConfig(File configFile);
-    void loadIR(File irFile);
-    void setupDataDirectories();
-    void installTones();
+    //==============================================================================
+    // The tones and impulse responses that the parameters Model and Ir choose from, sorted by name. Those of the user are part of the
+    // state. Only the main thread changes the lists, and only with the callback lock.
+    struct Tone
+    {
+        String name;
+        RT_LSTM::Weights weights;
+        bool isShipped = false;
+    };
+
+    std::vector<std::unique_ptr<Tone>> tones;
+    std::vector<std::unique_ptr<CabSim::Ir>> irs;
+
+    int getModelIndex(float model_param) const { return getIndex(model_param, (int) tones.size()); }
+    int getIrIndex(float ir_param) const { return getIndex(ir_param, (int) irs.size()); }
+    int getSelectedModel() const { return getModelIndex(modelParam->get()); }
+    int getSelectedIr() const { return getIrIndex(irParam->get()); }
+    void selectModel(int index);
+    void selectIr(int index);
+
+    // These add the file to the list and choose it. A file with the contents of one that is there chooses that one, a second one of
+    // the same name gets a number. They return false for files that can't be used.
+    bool importTone(const File& file);
+    bool importIr(const File& file);
+    bool canRemoveModel(int index) const { return isPositiveAndBelow(index, (int) tones.size()) && ! tones[(size_t) index]->isShipped; }
+    void removeModel(int index);
+    void removeIr(int index);
+
+    // The editor may belong to another processor than the one that plays, see wclap/
+    std::function<void (const MemoryBlock&)> onImport;
+    std::function<void (bool isIr, const String& name)> onRemove;
+    bool readImport(const void* data, size_t size);
 
     void set_ampEQ(float bass_slider, float mid_slider, float treble_slider, float presence_slider);
     void set_delayParams(float paramValue);
@@ -98,46 +123,34 @@ public:
 
     float decibelToLinear(float dbValue);
 
-    void addDirectory(const File& file);
-    void addDirectoryIR(const File& file);
-    void resetDirectory(const File& file);
-    void resetDirectoryIR(const File& file);
-    std::vector<File> jsonFiles;
-    std::vector<File> irFiles;
-    File currentDirectory = File::getCurrentWorkingDirectory().getFullPathName();
-    File userAppDataDirectory = File::getSpecialLocation(File::userDocumentsDirectory).getChildFile(JucePlugin_Manufacturer).getChildFile(JucePlugin_Name);
-    File userAppDataDirectory_tones = userAppDataDirectory.getFullPathName() + "/tones";
-    File userAppDataDirectory_irs = userAppDataDirectory.getFullPathName() + "/irs";
-
     // Pedal/amp states
     int amp_state = 1; // 0 = off, 1 = on
-    int custom_tone = 0; // 0 = custom tone loaded, 1 = default channel tone
-    File loaded_tone;
-    juce::String loaded_tone_name;
-    const char* char_filename = "";
-    int model_loaded = 0;
-    int current_model_index = 0;
-    float num_models = 0.0;
-    int model_index = 0; // Used in processBlock when converting slider param to model index
     bool lstm_state = true;
-
-    juce::String loaded_ir_name;
-    float num_irs = 0.0;
-    int ir_loaded = 0;
-    int custom_ir = 0; // 0 = custom tone loaded, 1 = default channel tone
-    File loaded_ir;
     bool ir_state = true;
-    int current_ir_index = 0;
-    int ir_index = 0;
-
-    bool is_conditioned = false;
 
     RT_LSTM LSTM;
 
     juce::dsp::Reverb::Parameters rev_params;
 
+    void reset() override;
+
 private:
-    var dummyVar;
+    using IrPtr = std::unique_ptr<CabSim::Ir>;
+    using TonePtr = std::unique_ptr<Tone>;
+
+    void installTones();
+    void useSelectedTone();
+    void addTone(TonePtr tone);
+    void addIr(IrPtr ir);
+    static void writeTone(OutputStream& stream, Tone& tone);
+    static void writeIr(OutputStream& stream, const CabSim::Ir& ir);
+    static bool readFile(InputStream& stream, TonePtr& tone, IrPtr& ir);
+    static int getIndex(float param, int numFiles);
+    static void select(AudioParameterFloat* param, int index, int numFiles);
+
+    const Tone* current_tone = nullptr; // whose weights the network has
+    dsp::ProcessSpec current_spec { 0.0, 0, 2 };
+
     Eq4Band eq4band; // Amp EQ
 
     AudioParameterFloat* gainParam;

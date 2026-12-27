@@ -10,10 +10,6 @@
 
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
-#include "AmpOSCReceiver.h"
-#include <stdio.h>
-#include <fstream>
-#include <iostream>
 
 
 //==============================================================================
@@ -26,56 +22,9 @@ NeuralPiAudioProcessorEditor::NeuralPiAudioProcessorEditor (NeuralPiAudioProcess
     blueLookAndFeel.setColour(juce::Slider::thumbColourId, juce::Colours::aqua);
     redLookAndFeel.setColour(juce::Slider::thumbColourId, juce::Colours::red);
 
-    //addAndMakeVisible(modelKnob);
-    //ampGainKnob.setLookAndFeel(&ampSilverKnobLAF);
-    modelKnob.setTextBoxStyle(juce::Slider::TextEntryBoxPosition::TextBoxBelow, false, 50, 20);
-    modelKnob.setNumDecimalPlacesToDisplay(1);
-    modelKnob.addListener(this);
-    //modelKnob.setRange(0, processor.jsonFiles.size() - 1);
-    modelKnob.setRange(0.0, 1.0);
-    modelKnob.setValue(0.0);
-    modelKnob.setSliderStyle(juce::Slider::SliderStyle::RotaryVerticalDrag);
-    modelKnob.setTextBoxStyle(juce::Slider::TextEntryBoxPosition::NoTextBox, false, 50, 20);
-    modelKnob.setNumDecimalPlacesToDisplay(1);
-    modelKnob.setDoubleClickReturnValue(true, 0.0);
-
-    auto modelValue = getParameterValue(modelName);
-    Slider& modelSlider = getModelSlider();
-    modelSlider.setValue(modelValue, NotificationType::dontSendNotification);
-
-    modelKnob.onValueChange = [this]
-    {
-        const float sliderValue = static_cast<float> (getModelSlider().getValue());
-        const float modelValue = getParameterValue(modelName);
-
-        if (!approximatelyEqual(modelValue, sliderValue))
-        {
-            setParameterValue(modelName, sliderValue);
-
-            // create and send an OSC message with an address and a float value:
-            float value = static_cast<float> (getModelSlider().getValue());
-
-            if (!oscSender.send(modelAddressPattern, value))
-            {
-                updateOutConnectedLabel(false);
-            }
-            else
-            {
-                DBG("Sent value " + String(value) + " to AP " + modelAddressPattern);
-            }
-        }
-    };
-    
-    
     addAndMakeVisible(modelSelect);
     modelSelect.setColour(juce::Label::textColourId, juce::Colours::black);
-    int c = 1;
-    for (const auto& jsonFile : processor.jsonFiles) {
-        modelSelect.addItem(jsonFile.getFileNameWithoutExtension(), c);
-        c += 1;
-    }
     modelSelect.onChange = [this] {modelSelectChanged(); };
-    modelSelect.setSelectedItemIndex(processor.current_model_index, juce::NotificationType::dontSendNotification);
     modelSelect.setScrollWheelEnabled(true);
 
     addAndMakeVisible(loadButton);
@@ -84,72 +33,15 @@ NeuralPiAudioProcessorEditor::NeuralPiAudioProcessorEditor (NeuralPiAudioProcess
     loadButton.addListener(this);
 
 
-    //addAndMakeVisible(irKnob);
-    //irKnob.setLookAndFeel(&ampSilverKnobLAF);
-    irKnob.setTextBoxStyle(juce::Slider::TextEntryBoxPosition::TextBoxBelow, false, 50, 20);
-    irKnob.setNumDecimalPlacesToDisplay(1);
-    irKnob.addListener(this);
-    //irKnob.setRange(0, processor.irFiles.size() - 1);
-    irKnob.setRange(0.0, 1.0);
-    irKnob.setValue(0.0);
-    irKnob.setSliderStyle(juce::Slider::SliderStyle::RotaryVerticalDrag);
-    irKnob.setTextBoxStyle(juce::Slider::TextEntryBoxPosition::NoTextBox, false, 50, 20);
-    irKnob.setNumDecimalPlacesToDisplay(1);
-    irKnob.setDoubleClickReturnValue(true, 0.0);
-
-    auto irValue = getParameterValue(irName);
-    Slider& irSlider = getIrSlider();
-    irSlider.setValue(irValue, NotificationType::dontSendNotification);
-
-    irKnob.onValueChange = [this]
-    {
-        const float sliderValue = static_cast<float> (getIrSlider().getValue());
-        const float irValue = getParameterValue(irName);
-
-        if (!approximatelyEqual(irValue, sliderValue))
-        {
-            setParameterValue(irName, sliderValue);
-
-            // create and send an OSC message with an address and a float value:
-            float value = static_cast<float> (getIrSlider().getValue());
-
-            if (!oscSender.send(irAddressPattern, value))
-            {
-                updateOutConnectedLabel(false);
-            }
-            else
-            {
-                DBG("Sent value " + String(value) + " to AP " + irAddressPattern);
-            }
-        }
-    };
-
     addAndMakeVisible(irSelect);
     irSelect.setColour(juce::Label::textColourId, juce::Colours::black);
-    int i = 1;
-    for (const auto& jsonFile : processor.irFiles) {
-        irSelect.addItem(jsonFile.getFileNameWithoutExtension(), i);
-        i += 1;
-    }
     irSelect.onChange = [this] {irSelectChanged(); };
-    irSelect.setSelectedItemIndex(processor.current_ir_index, juce::NotificationType::dontSendNotification);
     irSelect.setScrollWheelEnabled(true);
 
     addAndMakeVisible(loadIR);
     loadIR.setButtonText("Import IR");
     loadIR.setColour(juce::Label::textColourId, juce::Colours::black);
     loadIR.addListener(this);
-
-    // Toggle IR
-    //addAndMakeVisible(irButton); // Toggle is for testing purposes
-    irButton.setToggleState(true, juce::NotificationType::dontSendNotification);
-    irButton.onClick = [this] { updateToggleState(&irButton, "IR");   };
-
-    // Toggle LSTM
-    //addAndMakeVisible(lstmButton); // Toggle is for testing purposes
-    lstmButton.setToggleState(true, juce::NotificationType::dontSendNotification);
-    lstmButton.onClick = [this] { updateToggleState(&lstmButton, "LSTM");   };
-  
 
     addAndMakeVisible(ampGainKnob);
     ampGainKnob.setLookAndFeel(&blueLookAndFeel);
@@ -175,18 +67,6 @@ NeuralPiAudioProcessorEditor::NeuralPiAudioProcessorEditor (NeuralPiAudioProcess
         if (!approximatelyEqual(gainValue, sliderValue))
         {
             setParameterValue(gainName, sliderValue);
-
-            // create and send an OSC message with an address and a float value:
-            float value = static_cast<float> (getGainSlider().getValue());
-
-            if (!oscSender.send(gainAddressPattern, value))
-            {
-                updateOutConnectedLabel(false);
-            }
-            else
-            {
-                DBG("Sent value " + String(value) + " to AP " + gainAddressPattern);
-            }
         }
     };
 
@@ -216,18 +96,6 @@ NeuralPiAudioProcessorEditor::NeuralPiAudioProcessorEditor (NeuralPiAudioProcess
         if (!approximatelyEqual(masterValue, sliderValue))
         {
             setParameterValue(masterName, sliderValue);
-
-            // create and send an OSC message with an address and a float value:
-            float value = static_cast<float> (getMasterSlider().getValue());
-
-            if (!oscSender.send(masterAddressPattern, value))
-            {
-                updateOutConnectedLabel(false);
-            }
-            else
-            {
-                DBG("Sent value " + String(value) + " to AP " + masterAddressPattern);
-            }
         }
     };
 
@@ -256,18 +124,6 @@ NeuralPiAudioProcessorEditor::NeuralPiAudioProcessorEditor (NeuralPiAudioProcess
         if (!approximatelyEqual(bassValue, sliderValue))
         {
             setParameterValue(bassName, sliderValue);
-
-            // create and send an OSC message with an address and a float value:
-            float value = static_cast<float> (getBassSlider().getValue());
-
-            if (!oscSender.send(bassAddressPattern, value))
-            {
-                updateOutConnectedLabel(false);
-            }
-            else
-            {
-                DBG("Sent value " + String(value) + " to AP " + bassAddressPattern);
-            }
         }
     };
 
@@ -295,18 +151,6 @@ NeuralPiAudioProcessorEditor::NeuralPiAudioProcessorEditor (NeuralPiAudioProcess
         if (!approximatelyEqual(midValue, sliderValue))
         {
             setParameterValue(midName, sliderValue);
-
-            // create and send an OSC message with an address and a float value:
-            float value = static_cast<float> (getMidSlider().getValue());
-
-            if (!oscSender.send(midAddressPattern, value))
-            {
-                updateOutConnectedLabel(false);
-            }
-            else
-            {
-                DBG("Sent value " + String(value) + " to AP " + midAddressPattern);
-            }
         }
     };
 
@@ -334,18 +178,6 @@ NeuralPiAudioProcessorEditor::NeuralPiAudioProcessorEditor (NeuralPiAudioProcess
         if (!approximatelyEqual(trebleValue, sliderValue))
         {
             setParameterValue(trebleName, sliderValue);
-
-            // create and send an OSC message with an address and a float value:
-            float value = static_cast<float> (getTrebleSlider().getValue());
-
-            if (!oscSender.send(trebleAddressPattern, value))
-            {
-                updateOutConnectedLabel(false);
-            }
-            else
-            {
-                DBG("Sent value " + String(value) + " to AP " + trebleAddressPattern);
-            }
         }
     };
 
@@ -361,9 +193,9 @@ NeuralPiAudioProcessorEditor::NeuralPiAudioProcessorEditor (NeuralPiAudioProcess
     ampPresenceKnob.setNumDecimalPlacesToDisplay(2);
     ampPresenceKnob.setDoubleClickReturnValue(true, 0.5);
 
-    auto presenceValue = getParameterValue(trebleName);
+    auto presenceValue = getParameterValue(presenceName);
     Slider& presenceSlider = getPresenceSlider();
-    trebleSlider.setValue(presenceValue, NotificationType::dontSendNotification);
+    presenceSlider.setValue(presenceValue, NotificationType::dontSendNotification);
 
     ampPresenceKnob.onValueChange = [this]
     {
@@ -373,18 +205,6 @@ NeuralPiAudioProcessorEditor::NeuralPiAudioProcessorEditor (NeuralPiAudioProcess
         if (!approximatelyEqual(presenceValue, sliderValue))
         {
             setParameterValue(presenceName, sliderValue);
-
-            // create and send an OSC message with an address and a float value:
-            float value = static_cast<float> (getPresenceSlider().getValue());
-
-            if (!oscSender.send(presenceAddressPattern, value))
-            {
-                updateOutConnectedLabel(false);
-            }
-            else
-            {
-                DBG("Sent value " + String(value) + " to AP " + presenceAddressPattern);
-            }
         }
     };
 
@@ -412,18 +232,6 @@ NeuralPiAudioProcessorEditor::NeuralPiAudioProcessorEditor (NeuralPiAudioProcess
         if (!approximatelyEqual(delayValue, sliderValue))
         {
             setParameterValue(delayName, sliderValue);
-
-            // create and send an OSC message with an address and a float value:
-            float value = static_cast<float> (getDelaySlider().getValue());
-
-            if (!oscSender.send(delayAddressPattern, value))
-            {
-                updateOutConnectedLabel(false);
-            }
-            else
-            {
-                DBG("Sent value " + String(value) + " to AP " + delayAddressPattern);
-            }
         }
     };
 
@@ -451,18 +259,6 @@ NeuralPiAudioProcessorEditor::NeuralPiAudioProcessorEditor (NeuralPiAudioProcess
         if (!approximatelyEqual(reverbValue, sliderValue))
         {
             setParameterValue(reverbName, sliderValue);
-
-            // create and send an OSC message with an address and a float value:
-            float value = static_cast<float> (getReverbSlider().getValue());
-
-            if (!oscSender.send(reverbAddressPattern, value))
-            {
-                updateOutConnectedLabel(false);
-            }
-            else
-            {
-                DBG("Sent value " + String(value) + " to AP " + reverbAddressPattern);
-            }
         }
     };
 
@@ -525,59 +321,31 @@ NeuralPiAudioProcessorEditor::NeuralPiAudioProcessorEditor (NeuralPiAudioProcess
     versionLabel.setFont(font);
 
 
-    // Name controls:
-    addAndMakeVisible(ampNameLabel);
-    ampNameField.setEditable(true, true, true);
-    addAndMakeVisible(ampNameField);
-
-    // IP controls:
-    ipField.setEditable(true, true, true);
-    addAndMakeVisible(ipLabel);
-    addAndMakeVisible(ipField);
-
-    // Port controls:
-    addAndMakeVisible(outPortNumberLabel);
-    outPortNumberField.setEditable(true, true, true);
-    addAndMakeVisible(outPortNumberField);
-    addAndMakeVisible(outConnectedLabel);
-
-    addAndMakeVisible(inPortNumberLabel);
-    inPortNumberField.setEditable(true, true, true);
-    addAndMakeVisible(inPortNumberField);
-    addAndMakeVisible(inConnectedLabel);
-
-
-    // OSC messaging
-
-    getInPortNumberField().addListener(this);
-    getAmpNameField().addListener(this);
-    getOutPortNumberField().addListener(this);
-    getIPField().addListener(this);
-
-    oscReceiver.getGainValue().addListener(this);
-    oscReceiver.getMasterValue().addListener(this);
-
-    oscReceiver.getBassValue().addListener(this);
-    oscReceiver.getMidValue().addListener(this);
-    oscReceiver.getTrebleValue().addListener(this);
-    oscReceiver.getPresenceValue().addListener(this);
-
-    oscReceiver.getModelValue().addListener(this);
-    oscReceiver.getIrValue().addListener(this);
-
-    updateInConnectedLabel();
-
-    connectSender();
+    // The host hears where a movement begins and ends
+    const std::pair<Slider*, String> knobs[] = {
+        { &ampGainKnob, gainName }, { &ampMasterKnob, masterName }, { &ampBassKnob, bassName }, { &ampMidKnob, midName },
+        { &ampTrebleKnob, trebleName }, { &ampPresenceKnob, presenceName }, { &ampDelayKnob, delayName }, { &ampReverbKnob, reverbName } };
+    for (auto& [knob, name] : knobs)
+    {
+        auto* parameter = getParameter(name);
+        knob->onDragStart = [parameter] { parameter->beginChangeGesture(); };
+        knob->onDragEnd = [parameter] { parameter->endChangeGesture(); };
+    }
 
     // Size of plugin GUI
     setSize(345, 455);
 
-    // Set gain knob color based on conditioned/snapshot model 
-    setGainKnobColor();
+    // Shows the chosen files, and follows what the host changes
+    showModels();
+    showIrs();
+    startTimerHz(30);
 }
 
 NeuralPiAudioProcessorEditor::~NeuralPiAudioProcessorEditor()
 {
+    ampGainKnob.setLookAndFeel(nullptr);
+    for (auto* knob : { &ampMasterKnob, &ampBassKnob, &ampMidKnob, &ampTrebleKnob, &ampPresenceKnob, &ampDelayKnob, &ampReverbKnob })
+        knob->setLookAndFeel(nullptr);
 }
 
 //==============================================================================
@@ -600,12 +368,9 @@ void NeuralPiAudioProcessorEditor::resized()
     // subcomponents in your editor..
     modelSelect.setBounds(11, 10, 270, 25);
     loadButton.setBounds(11, 74, 100, 25);
-    modelKnob.setBounds(140, 40, 75, 95);
 
     irSelect.setBounds(11, 42, 270, 25);
     loadIR.setBounds(120, 74, 100, 25);
-    irButton.setBounds(248, 42, 257, 25);
-    lstmButton.setBounds(248, 10, 257, 25);
 
     // Amp Widgets
     ampGainKnob.setBounds(10, 120, 75, 95);
@@ -630,126 +395,68 @@ void NeuralPiAudioProcessorEditor::resized()
     toneDropDownLabel.setBounds(267, 16, 80, 10);
     irDropDownLabel.setBounds(261, 48, 80, 10);
     versionLabel.setBounds(268, 431, 80, 10);
+}
 
-    addAndMakeVisible(ampNameLabel);
-    ampNameField.setEditable(true, true, true);
-    addAndMakeVisible(ampNameField);
+void NeuralPiAudioProcessorEditor::showModels()
+{
+    const auto selected = processor.getSelectedModel();
+    modelSelect.show(processor.tones, selected, processor.canRemoveModel(selected));
+    setGainKnobColor();
+}
 
-    // IP controls:
-    ipField.setBounds(150, 365, 100, 25);
-    ipLabel.setBounds(15, 365, 150, 25);
-
-    // Port controls:
-    outPortNumberLabel.setBounds(15, 395, 150, 25);
-    outPortNumberField.setBounds(160, 395, 75, 25);
-    inPortNumberLabel.setBounds(15, 425, 150, 25);
-    inPortNumberField.setBounds(160, 425, 75, 25);
+void NeuralPiAudioProcessorEditor::showIrs()
+{
+    irSelect.show(processor.irs, processor.getSelectedIr(), ! processor.irs.empty());
 }
 
 void NeuralPiAudioProcessorEditor::modelSelectChanged()
 {
-    const int selectedFileIndex = modelSelect.getSelectedItemIndex();
-    File selectedFile = processor.userAppDataDirectory_tones.getFullPathName() + "/" + modelSelect.getText() + ".json";
-    if (selectedFileIndex >= 0 && selectedFileIndex < processor.jsonFiles.size()) {
-        //processor.loadConfig(processor.jsonFiles[selectedFileIndex]);
-        processor.loadConfig(selectedFile);
-        processor.current_model_index = selectedFileIndex;
+    if (modelSelect.getSelectedId() == FileBox::removeItemId)
+        processor.removeModel(processor.getSelectedModel());
+    else
+    {
+        getParameter(MODEL_ID)->beginChangeGesture();
+        processor.selectModel(modelSelect.getSelectedItemIndex());
+        getParameter(MODEL_ID)->endChangeGesture();
     }
-    auto newValue = static_cast<float>(processor.current_model_index / (processor.num_models - 1.0));
-    modelKnob.setValue(newValue);
-    setGainKnobColor();
+    showModels();
 }
 
 void NeuralPiAudioProcessorEditor::irSelectChanged()
 {
-    const int selectedFileIndex = irSelect.getSelectedItemIndex();
-    File selectedFile = processor.userAppDataDirectory_irs.getFullPathName() + "/" + irSelect.getText() + ".wav";
-    if (selectedFileIndex >= 0 && selectedFileIndex < processor.irFiles.size()) {
-        //processor.loadIR(processor.irFiles[selectedFileIndex]);
-        processor.loadIR(selectedFile);
-        processor.current_ir_index = selectedFileIndex;
-    }
-    auto newValue = static_cast<float>(processor.current_ir_index / (processor.num_irs - 1.0));
-    irKnob.setValue(newValue);
-}
-
-void NeuralPiAudioProcessorEditor::updateToggleState(juce::Button* button, juce::String name)
-{
-    if (name == "IR")
-        processor.ir_state = button->getToggleState();
+    if (irSelect.getSelectedId() == FileBox::removeItemId)
+        processor.removeIr(processor.getSelectedIr());
     else
-        processor.lstm_state = button->getToggleState();
+    {
+        getParameter(IR_ID)->beginChangeGesture();
+        processor.selectIr(irSelect.getSelectedItemIndex());
+        getParameter(IR_ID)->endChangeGesture();
+    }
+    showIrs();
 }
 
 void NeuralPiAudioProcessorEditor::loadButtonClicked()
 {
-    FileChooser chooser("Select one or more .json tone files to import",
-        {},
-        "*.json");
-    if (chooser.browseForMultipleFilesToOpen())
+    chooser = std::make_unique<FileChooser>("Select one or more .json tone files to import", File(), "*.json");
+    chooser->launchAsync(FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles | FileBrowserComponent::canSelectMultipleItems,
+        [this](const FileChooser& c)
     {
-        int import_fail = 1;
-        Array<File> files = chooser.getResults();
-        for (auto file : files) {
-            File fullpath = processor.userAppDataDirectory_tones.getFullPathName() + "/" + file.getFileName();
-            bool b = fullpath.existsAsFile();
-            if (b == false) {
-
-                processor.loadConfig(file);
-                fname = file.getFileName();
-                processor.loaded_tone = file;
-                processor.loaded_tone_name = fname;
-                processor.custom_tone = 1;
-
-                // Copy selected file to model directory and load into dropdown menu
-                bool a = file.copyFileTo(fullpath);
-                if (a == true) {
-                    modelSelect.addItem(file.getFileNameWithoutExtension(), processor.jsonFiles.size() + 1);
-                    modelSelect.setSelectedItemIndex(processor.jsonFiles.size(), juce::NotificationType::dontSendNotification);
-                    processor.jsonFiles.push_back(file);
-                    processor.num_models += 1;
-                }
-                // Sort jsonFiles alphabetically
-                std::sort(processor.jsonFiles.begin(), processor.jsonFiles.end());
-            }
-        }
-    }
-    setGainKnobColor();
+        for (const auto& file : c.getResults())
+            processor.importTone(file);
+        showModels();
+    });
 }
 
 void NeuralPiAudioProcessorEditor::loadIRClicked()
 {
-    FileChooser chooser("Select one or more .wav IR files to import",
-        {},
-        "*.wav");
-    if (chooser.browseForMultipleFilesToOpen())
+    chooser = std::make_unique<FileChooser>("Select one or more .wav IR files to import", File(), "*.wav");
+    chooser->launchAsync(FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles | FileBrowserComponent::canSelectMultipleItems,
+        [this](const FileChooser& c)
     {
-        int import_fail = 1;
-        Array<File> files = chooser.getResults();
-        for (auto file : files) {
-            File fullpath = processor.userAppDataDirectory_irs.getFullPathName() + "/" + file.getFileName();
-            bool b = fullpath.existsAsFile();
-            if (b == false) {
-
-                processor.loadIR(file);
-                fname = file.getFileName();
-                processor.loaded_ir = file;
-                processor.loaded_ir_name = fname;
-                processor.custom_ir = 1;
-
-                // Copy selected file to model directory and load into dropdown menu
-                bool a = file.copyFileTo(fullpath);
-                if (a == true) {
-                    irSelect.addItem(file.getFileNameWithoutExtension(), processor.irFiles.size() + 1);
-                    irSelect.setSelectedItemIndex(processor.irFiles.size(), juce::NotificationType::dontSendNotification);
-                    processor.irFiles.push_back(file);
-                    processor.num_irs += 1;
-                }
-                // Sort jsonFiles alphabetically
-                std::sort(processor.irFiles.begin(), processor.irFiles.end());
-            }
-        }
-    }
+        for (const auto& file : c.getResults())
+            processor.importIr(file);
+        showIrs();
+    });
 }
 
 
@@ -765,20 +472,6 @@ void NeuralPiAudioProcessorEditor::buttonClicked(juce::Button* button)
 }
 
 
-void NeuralPiAudioProcessorEditor::sliderValueChanged(Slider* slider)
-{
-    if (slider == &modelKnob) {
-        if (slider->getValue() >= 0 && slider->getValue() < processor.jsonFiles.size()) {
-            modelSelect.setSelectedItemIndex(processor.getModelIndex(slider->getValue()), juce::NotificationType::dontSendNotification);
-        }
-    } else if (slider == &irKnob) {
-        if (slider->getValue() >= 0 && slider->getValue() < processor.irFiles.size()) {
-            irSelect.setSelectedItemIndex(processor.getIrIndex(slider->getValue()), juce::NotificationType::dontSendNotification);
-        }
-    }
-}
-
-// OSC Messages
 Slider& NeuralPiAudioProcessorEditor::getGainSlider()
 {
     return ampGainKnob;
@@ -819,236 +512,26 @@ Slider& NeuralPiAudioProcessorEditor::getReverbSlider()
     return ampReverbKnob;
 }
 
-Slider& NeuralPiAudioProcessorEditor::getModelSlider()
-{
-    return modelKnob;
-}
-
-Slider& NeuralPiAudioProcessorEditor::getIrSlider()
-{
-    return irKnob;
-}
-
-
-Label& NeuralPiAudioProcessorEditor::getOutPortNumberField()
-{
-    return outPortNumberField;
-}
-
-Label& NeuralPiAudioProcessorEditor::getInPortNumberField()
-{
-    return inPortNumberField;
-}
-
-Label& NeuralPiAudioProcessorEditor::getIPField()
-{
-    return ipField;
-}
-
-Label& NeuralPiAudioProcessorEditor::getAmpNameField()
-{
-    return ampNameField;
-}
-
-Label& NeuralPiAudioProcessorEditor::getOutConnectedLabel()
-{
-    return outConnectedLabel;
-}
-
-Label& NeuralPiAudioProcessorEditor::getInConnectedLabel()
-{
-    return inConnectedLabel;
-}
-
-void NeuralPiAudioProcessorEditor::buildAddressPatterns()
-{
-    gainAddressPattern = "/parameter/" + ampName + "/Gain";
-    masterAddressPattern = "/parameter/" + ampName + "/Master";
-    bassAddressPattern = "/parameter/" + ampName + "/Bass";
-    midAddressPattern = "/parameter/" + ampName + "/Mid";
-    trebleAddressPattern = "/parameter/" + ampName + "/Treble";
-    presenceAddressPattern = "/parameter/" + ampName + "/Presence";
-    delayAddressPattern = "/parameter/" + ampName + "/Delay";
-    reverbAddressPattern = "/parameter/" + ampName + "/Reverb";
-    modelAddressPattern = "/parameter/" + ampName + "/Model";
-    irAddressPattern = "/parameter/" + ampName + "/Ir";
-}
-
-void NeuralPiAudioProcessorEditor::connectSender()
-{
-    // specify here where to send OSC messages to: host URL and UDP port number
-    if (!oscSender.connect(outgoingIP, outgoingPort))
-    {
-        updateOutConnectedLabel(false);
-    }
-    else
-    {
-        updateOutConnectedLabel(true);
-    }
-}
-
-void NeuralPiAudioProcessorEditor::updateOutgoingIP(String ip)
-{
-    outgoingIP = ip;
-    connectSender();
-}
-
-void NeuralPiAudioProcessorEditor::updateOutgoingPort(int port)
-{
-    outgoingPort = port;
-    connectSender();
-}
-
-void NeuralPiAudioProcessorEditor::labelTextChanged(Label* labelThatHasChanged)
-{
-    if (labelThatHasChanged == &getInPortNumberField())
-    {
-        const int newPort = getInPortNumberField().getTextValue().toString().getIntValue();
-        oscReceiver.changePort(newPort);
-        updateInConnectedLabel();
-    }
-    else if (labelThatHasChanged == &getOutPortNumberField())
-    {
-        const int newPort = getOutPortNumberField().getTextValue().toString().getIntValue();
-        updateOutgoingPort(newPort);
-    }
-    else if (labelThatHasChanged == &getIPField())
-    {
-        const String newIP = getIPField().getTextValue().toString();
-        updateOutgoingIP(newIP);
-    }
-    /*
-    else if (labelThatHasChanged == getAmpNameField())
-    {
-        ampName = getAmpNameField().getTextValue().toString();
-        buildAddressPatterns();
-        oscReceiver.updateAmpName(getAmpNameField().getTextValue().toString());
-    }
-    */
-}
-
-void NeuralPiAudioProcessorEditor::updateInConnectedLabel()
-{
-    const bool connected = oscReceiver.isConnected();
-    if (connected)
-    {
-        getInConnectedLabel().setText("(Connected)", dontSendNotification);
-    }
-    else
-    {
-        getInConnectedLabel().setText("(Disconnected!)", dontSendNotification);
-    }
-}
-
-void NeuralPiAudioProcessorEditor::updateOutConnectedLabel(bool connected)
-{
-    if (connected)
-    {
-        getOutConnectedLabel().setText("(Connected)", dontSendNotification);
-    }
-    else
-    {
-        getOutConnectedLabel().setText("(Disconnected!)", dontSendNotification);
-    }
-}
-
-// This callback is invoked if an OSC message has been received setting either value.
-void NeuralPiAudioProcessorEditor::valueChanged(Value& value)
-{
-    if (value.refersToSameSourceAs(oscReceiver.getGainValue()))
-    {
-        if (!approximatelyEqual(static_cast<double> (value.getValue()), getGainSlider().getValue()))
-        {
-            getGainSlider().setValue(static_cast<double> (value.getValue()),
-                NotificationType::sendNotification);
-        }
-    }
-    else if (value.refersToSameSourceAs(oscReceiver.getMasterValue()))
-    {
-        if (!approximatelyEqual(static_cast<double> (value.getValue()), getMasterSlider().getValue()))
-        {
-            getMasterSlider().setValue(static_cast<double> (value.getValue()),
-                NotificationType::sendNotification);
-        }
-    }
-    if (value.refersToSameSourceAs(oscReceiver.getBassValue()))
-    {
-        if (!approximatelyEqual(static_cast<double> (value.getValue()), getBassSlider().getValue()))
-        {
-            getBassSlider().setValue(static_cast<double> (value.getValue()),
-                NotificationType::sendNotification);
-        }
-    }
-    else if (value.refersToSameSourceAs(oscReceiver.getMidValue()))
-    {
-        if (!approximatelyEqual(static_cast<double> (value.getValue()), getMidSlider().getValue()))
-        {
-            getMidSlider().setValue(static_cast<double> (value.getValue()),
-                NotificationType::sendNotification);
-        }
-    }
-    if (value.refersToSameSourceAs(oscReceiver.getTrebleValue()))
-    {
-        if (!approximatelyEqual(static_cast<double> (value.getValue()), getTrebleSlider().getValue()))
-        {
-            getTrebleSlider().setValue(static_cast<double> (value.getValue()),
-                NotificationType::sendNotification);
-        }
-    }
-    else if (value.refersToSameSourceAs(oscReceiver.getPresenceValue()))
-    {
-        if (!approximatelyEqual(static_cast<double> (value.getValue()), getPresenceSlider().getValue()))
-        {
-            getPresenceSlider().setValue(static_cast<double> (value.getValue()),
-                NotificationType::sendNotification);
-        }
-    }
-    if (value.refersToSameSourceAs(oscReceiver.getDelayValue()))
-    {
-        if (!approximatelyEqual(static_cast<double> (value.getValue()), getDelaySlider().getValue()))
-        {
-            getDelaySlider().setValue(static_cast<double> (value.getValue()),
-                NotificationType::sendNotification);
-        }
-    }
-    else if (value.refersToSameSourceAs(oscReceiver.getReverbValue()))
-    {
-        if (!approximatelyEqual(static_cast<double> (value.getValue()), getReverbSlider().getValue()))
-        {
-            getReverbSlider().setValue(static_cast<double> (value.getValue()),
-                NotificationType::sendNotification);
-        }
-    }
-    else if (value.refersToSameSourceAs(oscReceiver.getModelValue()))
-    {
-        if (!approximatelyEqual(static_cast<double> (value.getValue()), getModelSlider().getValue()))
-        {
-            getModelSlider().setValue(static_cast<double> (value.getValue()),
-                NotificationType::sendNotification);
-        }
-    }
-    else if (value.refersToSameSourceAs(oscReceiver.getIrValue()))
-    {
-        if (!approximatelyEqual(static_cast<double> (value.getValue()), getIrSlider().getValue()))
-        {
-            getIrSlider().setValue(static_cast<double> (value.getValue()),
-                NotificationType::sendNotification);
-        }
-    }
-}
-
 void NeuralPiAudioProcessorEditor::timerCallback()
 {
-    getGainSlider().setValue(getParameterValue(gainName), NotificationType::dontSendNotification);
-    getMasterSlider().setValue(getParameterValue(masterName), NotificationType::dontSendNotification);
-    getBassSlider().setValue(getParameterValue(bassName), NotificationType::dontSendNotification);
-    getMidSlider().setValue(getParameterValue(midName), NotificationType::dontSendNotification);
-    getTrebleSlider().setValue(getParameterValue(trebleName), NotificationType::dontSendNotification);
-    getPresenceSlider().setValue(getParameterValue(presenceName), NotificationType::dontSendNotification);
-    getDelaySlider().setValue(getParameterValue(delayName), NotificationType::dontSendNotification);
-    getReverbSlider().setValue(getParameterValue(reverbName), NotificationType::dontSendNotification);
-    getModelSlider().setValue(getParameterValue(modelName), NotificationType::dontSendNotification);
-    getIrSlider().setValue(getParameterValue(irName), NotificationType::dontSendNotification);
+    updateSlider(ampGainKnob, gainName);
+    updateSlider(ampMasterKnob, masterName);
+    updateSlider(ampBassKnob, bassName);
+    updateSlider(ampMidKnob, midName);
+    updateSlider(ampTrebleKnob, trebleName);
+    updateSlider(ampPresenceKnob, presenceName);
+    updateSlider(ampDelayKnob, delayName);
+    updateSlider(ampReverbKnob, reverbName);
+    if (! modelSelect.isChanging())
+        showModels();
+    if (! irSelect.isChanging())
+        showIrs();
+}
+
+void NeuralPiAudioProcessorEditor::updateSlider(Slider& slider, const String& paramId)
+{
+    if (! slider.isMouseButtonDown(true))
+        slider.setValue(getParameterValue(paramId), NotificationType::dontSendNotification);
 }
 
 AudioProcessorParameter* NeuralPiAudioProcessorEditor::getParameter(const String& paramId)
@@ -1087,10 +570,8 @@ void NeuralPiAudioProcessorEditor::setParameterValue(const String& paramId, floa
 
 void NeuralPiAudioProcessorEditor::setGainKnobColor()
 {
-    if (processor.is_conditioned == false) {
-        ampGainKnob.setLookAndFeel(&blueLookAndFeel);
-    }
-    else {
-        ampGainKnob.setLookAndFeel(&redLookAndFeel);
-    }
+    const bool is_conditioned = processor.tones[(size_t) processor.getSelectedModel()]->weights.input_size != 1;
+    auto& wanted = is_conditioned ? redLookAndFeel : blueLookAndFeel;
+    if (&ampGainKnob.getLookAndFeel() != &wanted)
+        ampGainKnob.setLookAndFeel(&wanted);
 }
