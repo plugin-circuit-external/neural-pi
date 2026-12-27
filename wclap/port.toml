@@ -33,6 +33,15 @@ paths = ["modules/json/include"]
 notice = ["modules/json/LICENSE.MIT"]
 
 [[component]]
+name = "JUCE tutorial DSPDelayLineTutorial"
+license = "ISC"
+url = "https://docs.juce.com/master/tutorial_dsp_delay_line.html"
+copyright = ["Copyright (c) 2020 - Raw Material Software Limited"]
+note = "the delay"
+paths = ["Source/Delay.h"]
+notice = ["wclap/licenses/juce-tutorials-ISC.txt"]
+
+[[component]]
 name = "NeuralPi's tones"
 kind = "samples"
 license = "GPL-3.0-only"

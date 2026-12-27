@@ -196,6 +196,11 @@ void NeuralPiAudioProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffe
     auto block = dsp::AudioBlock<float>(buffer).getSingleChannelBlock(0);
     auto context = juce::dsp::ProcessContextReplacing<float>(block);
 
+    // What is no number becomes 0. More than +40 dBFS is no signal either: the equaliser would ring with it for seconds
+    auto* input = buffer.getWritePointer(0);
+    for (int i = 0; i < numSamples; ++i)
+        input[i] = std::isfinite(input[i]) ? jlimit(-100.0f, 100.0f, input[i]) : 0.0f;
+
     // Amp =============================================================================
     if (amp_state == 1) {
         auto gain = static_cast<float> (gainParam->get());
@@ -251,7 +256,7 @@ void NeuralPiAudioProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffe
     auto monoBlock = dsp::AudioBlock<float>(buffer).getSingleChannelBlock(0);
     dcBlocker.process(dsp::ProcessContextReplacing<float>(monoBlock));
 
-    // An input that is no number, or infinite, would stay in the network and the filters
+    // An output that is no number would stay in the network and the filters
     float sum = 0.0f;
     for (int i = 0; i < numSamples; ++i)
         sum += std::abs(buffer.getSample(0, i));

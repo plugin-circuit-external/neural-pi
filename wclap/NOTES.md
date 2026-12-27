@@ -39,7 +39,7 @@ As the original, it runs the networks at the host's sample rate, though they are
 - After an import, the new file is chosen, and the menu, the parameter and the sound agree. In the original they only did after a restart.
 - The knobs follow the host. The Presence knob shows its own value in an opened editor, not that of Treble.
 - A file that can't be used is refused. In the original it could crash the plugin.
-- An input that isn't a number, or infinite, no longer silences the plugin for good.
+- An input that isn't a number, or infinite, no longer silences the plugin for good: it counts as 0. Input is limited to +40 dBFS.
 - `Eq4Band` is written anew. The original's is based on 4BandEQ by Michael Gruhn, whose terms are no free licence. The same three
   filters and gains, and the same samples.
 - With `NEURALPI_HEADLESS` there is no editor: `module.wasm` plays, `ui.wasm` holds a second processor that is only edited and shown.

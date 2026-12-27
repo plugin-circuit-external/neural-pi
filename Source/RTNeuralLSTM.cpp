@@ -92,6 +92,9 @@ bool RT_LSTM::Weights::readJson(const char* begin, const char* end)
     std::vector<float> lstm_bias_hh = weights_json["/state_dict/rec.bias_hh_l0"_json_pointer];
     for (int i = 0; i < 80; ++i)
         lstm_bias_hh[i] += lstm_bias_ih[i];
+    for (float sum : lstm_bias_hh)
+        if (! std::isfinite(sum))
+            return false;
     bias = lstm_bias_hh;
 
     dense = weights_json["/state_dict/lin.weight"_json_pointer].get<Vec2d>();
